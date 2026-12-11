@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "local-subagents": {
+      "command": "<PATH_TO_REPO>/.venv/Scripts/python.exe",
+      "args": [
+        "<PATH_TO_REPO>/server.py"
+      ],
+      "env": {
+        "SUBAGENT_TELEMETRY_DIR": "<OPTIONAL_CUSTOM_TELEMETRY_DIR>",
+        "CODEX_CLI_PATH": "<OPTIONAL_PATH_TO_CODEX_EXE>",
+        "DSH_CLI_PATH": "<OPTIONAL_PATH_TO_DSH_CMD>",
+        "CODEX_MAX_CONCURRENCY": "3",
+        "CODEX_LAUNCH_STAGGER_SEC": "2.0"
+      }
+    }
+  }
+}

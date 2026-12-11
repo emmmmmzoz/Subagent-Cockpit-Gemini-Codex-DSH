@@ -1,0 +1,16 @@
+{
+  "name": "subagent-cockpit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Native Antigravity 2.0 Subagent Cockpit UI (MCP App + Local Web fallback)",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

@@ -1,0 +1,13 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+telemetry/
+extension/node_modules/
+extension/dist/
+.env
+*.bak
+*.log
+.DS_Store
+Thumbs.db
