@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -15,7 +16,7 @@ from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent
 _ENV_TELEMETRY_DIR = os.environ.get("SUBAGENT_TELEMETRY_DIR", "").strip()
-TELEMETRY_DIR = Path(_ENV_TELEMETRY_DIR) if _ENV_TELEMETRY_DIR else (BASE_DIR / "telemetry")
+TELEMETRY_DIR = Path(_ENV_TELEMETRY_DIR).expanduser().resolve() if _ENV_TELEMETRY_DIR else BASE_DIR / "telemetry"
 
 RUNS_DIR = TELEMETRY_DIR / "runs"
 ARCHIVE_DIR = TELEMETRY_DIR / "archive"
@@ -34,6 +35,13 @@ EVENTS_MAX_BYTES = 20 * 1024 * 1024
 MAX_SESSIONS_IN_REGISTRY = 150
 
 VALID_CODEX_EFFORTS = ("", "none", "low", "medium", "high", "xhigh", "max", "ultra")
+DEFAULT_CODEX_DOC_MODEL = "gpt-6.1-sol"
+DEFAULT_QUOTA_STOP_5H_LEFT_PCT = 8
+DEFAULT_QUOTA_STOP_WEEK_LEFT_PCT = 1
+_QUOTA_DEFAULTS = {
+    "quota_stop_5h_left_pct": DEFAULT_QUOTA_STOP_5H_LEFT_PCT,
+    "quota_stop_week_left_pct": DEFAULT_QUOTA_STOP_WEEK_LEFT_PCT,
+}
 
 
 def utc_now_iso() -> str:
@@ -120,11 +128,20 @@ def default_settings() -> dict[str, Any]:
         "version": 1,
         "updated_at": utc_now_iso(),
         "codex_model": "",
+        "codex_doc_model": DEFAULT_CODEX_DOC_MODEL,
         "codex_reasoning_effort": "",
         "dsh_model": "",
         "default_timeout": 1800,
         "default_idle_timeout": 300,
+        **_QUOTA_DEFAULTS,
     }
+
+
+def clamp_quota_threshold(value: Any, default: int) -> int:
+    try:
+        return max(0, min(50, int(value)))
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 
 def load_settings() -> dict[str, Any]:
@@ -134,6 +151,10 @@ def load_settings() -> dict[str, Any]:
         if isinstance(raw, dict):
             base["updated_at"] = str(raw.get("updated_at") or base["updated_at"])
             base["codex_model"] = str(raw.get("codex_model") or "").strip()
+            if isinstance(raw.get("codex_doc_model"), str):
+                base["codex_doc_model"] = raw["codex_doc_model"].strip()
+            for key, default in _QUOTA_DEFAULTS.items():
+                base[key] = clamp_quota_threshold(raw.get(key), default)
             eff = str(raw.get("codex_reasoning_effort") or "").strip().lower()
             base["codex_reasoning_effort"] = eff if eff in VALID_CODEX_EFFORTS else ""
             base["dsh_model"] = str(raw.get("dsh_model") or "").strip()
@@ -155,6 +176,11 @@ def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
         cur = load_settings()
         if "codex_model" in patch and patch["codex_model"] is not None:
             cur["codex_model"] = str(patch["codex_model"]).strip()
+        if patch.get("codex_doc_model") is not None:
+            cur["codex_doc_model"] = str(patch["codex_doc_model"]).strip()
+        for key in _QUOTA_DEFAULTS:
+            if patch.get(key) is not None:
+                cur[key] = clamp_quota_threshold(patch[key], cur[key])
         if "codex_reasoning_effort" in patch and patch["codex_reasoning_effort"] is not None:
             eff = str(patch["codex_reasoning_effort"]).strip().lower()
             if eff not in VALID_CODEX_EFFORTS:
@@ -265,56 +291,64 @@ def save_run_detail(run_doc: dict[str, Any]) -> None:
 
 
 def is_pid_alive(pid: int | None) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
+    if type(pid) is not int or pid <= 0:
         return False
     if sys.platform == "win32":
         try:
             import ctypes
+            from ctypes import wintypes
 
-            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-            STILL_ACTIVE = 259
-            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+            kernel.WaitForSingleObject.restype = wintypes.DWORD
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+            kernel.CloseHandle.restype = wintypes.BOOL
+            handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
             if not handle:
-                return False
+                return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED
             try:
-                exit_code = ctypes.c_ulong()
-                if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
-                    return exit_code.value == STILL_ACTIVE
-                return False
+                return kernel.WaitForSingleObject(handle, 0) == 258  # WAIT_TIMEOUT
             finally:
-                ctypes.windll.kernel32.CloseHandle(handle)
-        except Exception:
+                kernel.CloseHandle(handle)
+        except (OSError, OverflowError):
             return False
     try:
         os.kill(pid, 0)
         return True
-    except OSError:
+    except PermissionError:
+        return True
+    except (OSError, OverflowError):
         return False
 
 
 def kill_process_tree(pid: int | None) -> bool:
-    """Terminate a process and all its Windows child processes cleanly."""
-    if not isinstance(pid, int) or pid <= 0:
+    """Terminate a Windows process tree or the POSIX group led by pid."""
+    if type(pid) is not int or pid <= 0:
         return False
     if sys.platform == "win32":
         try:
-            subprocess.run(
+            result = subprocess.run(
                 ["taskkill.exe", "/PID", str(pid), "/T", "/F"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 timeout=8,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            return True
-        except Exception:
+            return result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
             return False
     try:
-        os.kill(pid, 9)
+        os.killpg(pid, signal.SIGKILL)
         return True
-    except OSError:
-        return False
+    except (OSError, OverflowError):
+        # A PID created outside the runner may share its parent's process group.
+        try:
+            os.kill(pid, signal.SIGKILL)
+            return True
+        except (OSError, OverflowError):
+            return False
 
 
 def append_event(

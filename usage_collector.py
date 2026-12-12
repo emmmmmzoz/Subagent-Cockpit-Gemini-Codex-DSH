@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -13,7 +14,11 @@ from typing import Any
 
 from telemetry_store import (
     ACCOUNT_USAGE_FILE,
+    DEFAULT_QUOTA_STOP_5H_LEFT_PCT,
+    DEFAULT_QUOTA_STOP_WEEK_LEFT_PCT,
     atomic_write_json,
+    clamp_quota_threshold,
+    load_settings,
     safe_read_json,
     summarize_ledger,
     utc_now_iso,
@@ -303,6 +308,41 @@ def collect_dsh_account_usage() -> dict[str, Any]:
     return result
 
 
+def evaluate_quota_alerts(codex_usage: dict[str, Any], settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Compare remaining Codex quota in each observed window with the user's thresholds."""
+    if settings is None:
+        settings = load_settings()
+    threshold_5h = clamp_quota_threshold(settings.get("quota_stop_5h_left_pct"), DEFAULT_QUOTA_STOP_5H_LEFT_PCT)
+    threshold_week = clamp_quota_threshold(settings.get("quota_stop_week_left_pct"), DEFAULT_QUOTA_STOP_WEEK_LEFT_PCT)
+
+    def _remaining(window: Any) -> float | None:
+        if not isinstance(window, dict):
+            return None
+        try:
+            used = float(window.get("used_percent"))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return max(0.0, 100.0 - used) if math.isfinite(used) else None
+
+    five_hour_left = _remaining(codex_usage.get("primary"))
+    weekly_left = _remaining(codex_usage.get("secondary"))
+    reasons = []
+    for label, left, threshold in (
+        ("5-hour", five_hour_left, threshold_5h),
+        ("Weekly", weekly_left, threshold_week),
+    ):
+        if threshold > 0 and left is not None and left <= threshold:
+            reasons.append(f"{label} Codex quota has {left:g}% left (threshold {threshold}%).")
+    return {
+        "alert": bool(reasons),
+        "reasons": reasons,
+        "five_hour_left_pct": five_hour_left,
+        "weekly_left_pct": weekly_left,
+        "threshold_5h": threshold_5h,
+        "threshold_week": threshold_week,
+    }
+
+
 def refresh_account_usage(
     *,
     force: bool = False,
@@ -322,6 +362,10 @@ def refresh_account_usage(
                 existing["codex"]["ledger"] = ledger_summary["codex"]
             if isinstance(existing.get("dsh"), dict):
                 existing["dsh"]["ledger"] = ledger_summary["dsh"]
+            codex_usage = existing.get("codex")
+            existing["quota_alert"] = evaluate_quota_alerts(
+                codex_usage if isinstance(codex_usage, dict) else {}, load_settings()
+            )
             return existing
 
     ledger_summary = summarize_ledger()
@@ -338,6 +382,7 @@ def refresh_account_usage(
         "cooldown_seconds": cooldown_seconds,
         "codex": codex_usage,
         "dsh": dsh_usage,
+        "quota_alert": evaluate_quota_alerts(codex_usage, load_settings()),
         "antigravity": {
             "quota_api_available": False,
             "source": "not-exposed",
