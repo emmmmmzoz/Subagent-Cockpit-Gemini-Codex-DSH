@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Subagent Cockpit</title>
+  <defs>
+    <linearGradient id="badge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#283357"/>
+      <stop offset="1" stop-color="#101729"/>
+    </linearGradient>
+  </defs>
+  <rect x="13" y="13" width="102" height="102" rx="25" fill="url(#badge)" stroke="#657497" stroke-width="2"/>
+  <circle cx="64" cy="64" r="30" fill="none" stroke="#8298C6" stroke-width="4"/>
+  <circle cx="64" cy="64" r="17" fill="none" stroke="#536A98" stroke-width="3"/>
+  <path d="M64 64 89 46" stroke="#B9E8FF" stroke-width="4" stroke-linecap="round"/>
+  <g stroke="#19223B" stroke-width="3">
+    <circle cx="64" cy="64" r="7" fill="#E2F4FF"/>
+    <circle cx="89" cy="46" r="7" fill="#66DCC4"/>
+    <circle cx="35" cy="58" r="7" fill="#AFA3FF"/>
+    <circle cx="73" cy="93" r="7" fill="#A8CEFF"/>
+  </g>
+</svg>

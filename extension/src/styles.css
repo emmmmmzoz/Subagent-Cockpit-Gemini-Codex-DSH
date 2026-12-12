@@ -52,6 +52,10 @@ html, body {
   flex-direction: column;
 }
 
+#cockpit-view {
+  display: contents;
+}
+
 /* 1. Ultra-slim sticky quota bar (~38px) */
 .quota-bar-wrap {
   position: sticky;
@@ -59,6 +63,20 @@ html, body {
   z-index: 30;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
+}
+
+.quota-alert-banner {
+  padding: 7px 16px;
+  border-bottom: 1px solid rgba(217, 119, 6, 0.3);
+  border-inline-start: 3px solid var(--warn);
+  background: rgba(217, 119, 6, 0.1);
+  color: var(--fg);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.quota-alert-banner strong:not(:empty) {
+  margin-inline-end: 8px;
 }
 
 .quota-bar {
@@ -270,7 +288,7 @@ html, body {
   border-top: 1px solid var(--border);
 }
 
-/* Settings Drawer (Model, Reasoning Effort, Timeouts) */
+/* Settings Drawer */
 .settings-drawer {
   padding: 12px 16px 14px;
   background: var(--bg-subtle);
@@ -285,6 +303,15 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
+}
+
+.field-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  color: var(--fg-muted);
+  font-size: 11px;
 }
 
 .field-label {
@@ -296,7 +323,8 @@ html, body {
   justify-content: space-between;
 }
 
-.field select {
+.field select,
+#history-filter-input {
   width: 100%;
   background: var(--bg);
   color: var(--fg);
@@ -305,6 +333,137 @@ html, body {
   padding: 5px 8px;
   font-size: 12px;
   font-family: var(--font-ui);
+}
+
+/* History Sessions Drawer */
+.history-drawer {
+  padding: 10px 16px;
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.history-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+  padding-bottom: 8px;
+}
+
+.history-header h2,
+.history-title {
+  margin: 0;
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+#history-filter-input {
+  flex: 0 1 280px;
+  min-width: 0;
+}
+
+#history-filter-input:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.history-results {
+  display: grid;
+  gap: 6px;
+  max-height: min(45vh, 380px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.history-card {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+}
+
+.history-card-head,
+.history-meta,
+.history-files,
+.history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+}
+
+.history-card-head > span:first-child {
+  display: inline-flex;
+}
+
+.history-card-head .mini-tag {
+  gap: 4px;
+}
+
+.history-meta {
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.history-summary {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--fg-muted);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.history-file {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--code-bg);
+  color: var(--fg-muted);
+  font: 10.5px/1.5 var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-actions {
+  margin-top: 2px;
+}
+
+.history-actions button {
+  min-height: 24px;
+}
+
+.history-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.history-empty,
+.history-error,
+.detail-load-notice {
+  margin: 0;
+  padding: 4px 0;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.history-error {
+  color: var(--err);
+}
+
+.history-error:empty {
+  padding: 0;
 }
 
 .effort-group {
