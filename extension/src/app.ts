@@ -77,6 +77,7 @@ interface RunActivity {
 interface RunDetail extends RunSummary {
   prompt?: string;
   final_markdown?: string;
+  final_markdown_truncated?: boolean;
   error_message?: string;
   workspace?: string;
   mode?: string;
@@ -122,11 +123,39 @@ interface LedgerSummary {
 
 interface SubagentSettings {
   codex_model: string;
+  codex_doc_model?: string;
   codex_reasoning_effort: string;
   dsh_model: string;
   default_timeout: number;
   default_idle_timeout: number;
+  quota_stop_5h_left_pct?: number;
+  quota_stop_week_left_pct?: number;
   updated_at?: string;
+}
+
+interface SessionRecord {
+  session_id: string;
+  chain_id?: string;
+  latest_run_id?: string;
+  agent: string;
+  model?: string;
+  workspace?: string;
+  task_title?: string;
+  touched_files?: string[];
+  rolling_summary?: string;
+  turn_count?: number;
+  last_active_at?: string;
+  is_pinned?: boolean;
+  is_busy?: boolean;
+}
+
+interface QuotaAlert {
+  alert: boolean;
+  reasons: string[];
+  five_hour_left_pct?: number | null;
+  weekly_left_pct?: number | null;
+  threshold_5h?: number;
+  threshold_week?: number;
 }
 
 interface ModelCatalog {
@@ -193,6 +222,8 @@ interface CockpitPayload {
   run_details?: Record<string, RunDetail>;
   active_run?: RunDetail | null;
   pinned_sessions?: Record<string, string>;
+  recent_sessions?: SessionRecord[];
+  quota_alert?: QuotaAlert;
   resumed_run_id?: string | null;
   resume_error?: string;
 }
@@ -229,13 +260,20 @@ function buildRouteBadges(run: RunSummary | undefined, showNewOnFresh = false): 
 let payload: CockpitPayload | null = null;
 let selectedRunId = "";
 let runCache: Record<string, RunDetail> = {};
+const loadingRunDetails = new Set<string>();
 let detailLoadError = "";
 let resumeDraft = "";
 let isResuming = false;
 let resumeErrorMsg = "";
 let usageDrawerOpen = false;
 let settingsDrawerOpen = false;
+let historyDrawerOpen = false;
+let historyFilter = "";
+let historyErrorMsg = "";
+let historyResultsHtml = "";
+let pendingSettings: SubagentSettings | null = null;
 let settingsSavedNotice = "";
+let settingsNoticeTimer = 0;
 let planStepsOpen = false;
 let mainGroupOpen = true;
 let debugOpen = false;
@@ -262,6 +300,7 @@ const SVG_REFRESH = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" 
 const SVG_TRASH = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10"/><path d="M6 4.5V3h4v1.5"/><path d="M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>`;
 const SVG_COPY = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="7.5" height="8" rx="1.5"/><path d="M3.5 10.5H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v.5"/></svg>`;
 const SVG_SLIDERS = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11"/><circle cx="6" cy="4.5" r="1.4" fill="currentColor"/><path d="M2.5 8h11"/><circle cx="10.5" cy="8" r="1.4" fill="currentColor"/><path d="M2.5 11.5h11"/><circle cx="5" cy="11.5" r="1.4" fill="currentColor"/></svg>`;
+const SVG_HISTORY = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7a5.6 5.6 0 1 1 1.3 4.7M2.5 3.5V7H6M8 4.9V8l2 1.3"/></svg>`;
 
 function agentColor(agent: string, index = 0): string {
   if (agent === "codex") return ["#34c78d", "#22b8cf", "#3b82f6"][index % 3];
@@ -460,9 +499,21 @@ function renderMarkdown(md: string): string {
   return out.join("\n");
 }
 
-// --- 1. Ultra-slim Top Quota Bar + Usage Drawer + Settings Drawer ---
+// --- 1. Quota Bar and Drawers ---
+const DEFAULT_DOC_MODEL = "gpt-6.1-sol";
+const DEFAULT_QUOTA_5H = 8;
+const DEFAULT_QUOTA_WEEK = 1;
+
+function renderQuotaOptions(values: number[], recommended: number, selected: number): string {
+  const options = values.includes(selected) ? values : [...values, selected].sort((a, b) => a - b);
+  return options.map((value) => {
+    const label = value === 0 ? "0 (关闭)" : `${value}%${value === recommended ? " (推荐)" : ""}`;
+    return `<option value="${value}"${value === selected ? " selected" : ""}>${label}</option>`;
+  }).join("");
+}
+
 function renderSettingsDrawer(data: CockpitPayload): string {
-  const s: SubagentSettings = data.settings ?? {
+  const s: SubagentSettings = pendingSettings ?? data.settings ?? {
     codex_model: "",
     codex_reasoning_effort: "",
     dsh_model: "",
@@ -491,6 +542,20 @@ function renderSettingsDrawer(data: CockpitPayload): string {
         `<option value="${esc(m.slug)}"${s.codex_model === m.slug ? " selected" : ""}>${esc(m.display_name || m.slug)} (${esc(m.slug)})</option>`
     ),
   ].join("");
+
+  const docModel = s.codex_doc_model ?? DEFAULT_DOC_MODEL;
+  const docModels = new Map([
+    ["", "跟随主模型 / 禁用分流"],
+    [DEFAULT_DOC_MODEL, DEFAULT_DOC_MODEL],
+    ["gpt-6.2-sol", "gpt-6.2-sol"],
+  ]);
+  for (const { slug, display_name } of codexModels) {
+    if (!docModels.has(slug)) docModels.set(slug, display_name && display_name !== slug ? `${display_name} (${slug})` : slug);
+  }
+  if (!docModels.has(docModel)) docModels.set(docModel, docModel);
+  const docModelOpts = Array.from(docModels, ([value, label]) =>
+    `<option value="${esc(value)}"${docModel === value ? " selected" : ""}>${esc(label)}</option>`
+  ).join("");
 
   const effortBtns = [
     `<button class="effort-btn${!s.codex_reasoning_effort ? " active" : ""}" data-set-effort="">默认</button>`,
@@ -536,14 +601,29 @@ function renderSettingsDrawer(data: CockpitPayload): string {
         <div class="effort-group">${effortBtns}</div>
       </div>
       <div class="field">
+        <label class="field-label" for="select-codex-doc-model">Codex 文档专用模型 (Doc Prose Model)</label>
+        <select id="select-codex-doc-model">${docModelOpts}</select>
+      </div>
+      <div class="field">
         <div class="field-label"><span>DSH 默认模型 / 路由</span><span class="drawer-sub">${esc(shortModelName(s.dsh_model || data.account_usage?.dsh?.default_model))}</span></div>
         <select id="set-dsh-model">${dshModelOpts}</select>
       </div>
       <div class="field">
         <div class="field-label"><span>超时保护（有输出即自动续命）</span></div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+        <div class="field-pair">
           <select id="set-idle-timeout" title="空闲心跳超时">${idleOpts}</select>
           <select id="set-total-timeout" title="单次总时长上限">${totalOpts}</select>
+        </div>
+      </div>
+      <div class="field" role="group" aria-labelledby="quota-threshold-label">
+        <div class="field-label" id="quota-threshold-label">额度停机预警阈值</div>
+        <div class="field-pair">
+          <label class="field">5h 窗口剩余 ≤
+            <select id="select-quota-5h">${renderQuotaOptions([0, 5, 8, 10, 15, 20], DEFAULT_QUOTA_5H, s.quota_stop_5h_left_pct ?? DEFAULT_QUOTA_5H)}</select>
+          </label>
+          <label class="field">周窗口剩余 ≤
+            <select id="select-quota-week">${renderQuotaOptions([0, 1, 3, 5, 8, 10], DEFAULT_QUOTA_WEEK, s.quota_stop_week_left_pct ?? DEFAULT_QUOTA_WEEK)}</select>
+          </label>
         </div>
       </div>
       <div class="drawer-foot">
@@ -552,6 +632,49 @@ function renderSettingsDrawer(data: CockpitPayload): string {
       </div>
     </div>
   `;
+}
+
+function renderHistorySessions(data: CockpitPayload): string {
+  const query = historyFilter.trim().toLowerCase();
+  const sessions = (data.recent_sessions ?? []).filter((session) =>
+    !query || [session.task_title, session.rolling_summary, session.workspace, session.session_id, ...(session.touched_files ?? [])]
+      .some((value) => value?.toLowerCase().includes(query))
+  );
+  if (!sessions.length) return `<p class="history-empty">${query ? "没有匹配的会话" : "暂无历史会话"}</p>`;
+
+  return sessions.map((session) => {
+    const sid = esc(session.session_id);
+    const isPinned = session.is_pinned ?? (data.pinned_sessions?.[session.agent] === session.session_id);
+    const workspace = session.workspace?.split(/[\\/]/).filter(Boolean).pop() || session.workspace;
+    const lastActive = session.last_active_at ? new Date(session.last_active_at) : null;
+    const dateLabel = lastActive && !Number.isNaN(lastActive.getTime())
+      ? lastActive.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })
+      : session.last_active_at;
+    const files = session.touched_files?.slice(0, 4) ?? [];
+
+    return `
+      <article class="history-card">
+        <div class="history-card-head">
+          <span title="${esc(session.agent)}">${renderAgentGlyph(session.agent, session.is_busy)}</span>
+          <h3 class="history-title" title="${sid}">${esc(session.task_title || session.session_id)}</h3>
+          ${isPinned ? '<span class="mini-tag resumed">已锁为锚点</span>' : ""}
+          ${session.is_busy ? '<span class="mini-tag"><span class="status-dot running"></span>执行中</span>' : ""}
+        </div>
+        <div class="history-meta">
+          ${session.turn_count != null ? `<span>${esc(session.turn_count)} 轮</span>` : ""}
+          ${dateLabel ? `<time datetime="${esc(session.last_active_at)}">${esc(dateLabel)}</time>` : ""}
+          ${workspace ? `<span title="${esc(session.workspace)}">${esc(workspace)}</span>` : ""}
+        </div>
+        ${session.rolling_summary ? `<p class="history-summary" title="${esc(session.rolling_summary)}">${esc(session.rolling_summary)}</p>` : ""}
+        ${files.length ? `<div class="history-files">${files.map((file) => `<span class="history-file" title="${esc(file)}">${esc(file)}</span>`).join("")}</div>` : ""}
+        <div class="history-actions">
+          <button type="button" class="pin-btn${isPinned ? " active" : ""}" data-hist-pin-agent="${esc(session.agent)}" data-hist-pin-sid="${isPinned ? "" : sid}">${isPinned ? "取消锚点" : "设为锚点"}</button>
+          <button type="button" class="resume-mini-btn" data-hist-resume-sid="${sid}"${session.is_busy || isResuming ? " disabled" : ""}>续聊</button>
+          ${session.latest_run_id ? `<button type="button" class="pin-btn" data-open-run="${esc(session.latest_run_id)}">查看</button>` : ""}
+        </div>
+      </article>
+    `;
+  }).join("");
 }
 
 function renderTopQuotaBar(data: CockpitPayload): string {
@@ -638,7 +761,6 @@ function renderTopQuotaBar(data: CockpitPayload): string {
   }
 
   return `
-    <div class="quota-bar-wrap">
       <div class="quota-bar">
         <div class="quota-bar-left" id="toggle-drawer" title="点击展开/收起额度与账本详情">
           ${codexSeg}
@@ -646,7 +768,10 @@ function renderTopQuotaBar(data: CockpitPayload): string {
           ${dshSeg}
         </div>
         <div class="qb-actions">
-          <button class="icon-btn${settingsDrawerOpen ? " active" : ""}" id="btn-settings" title="模型、思考难度与超时设置">
+          <button class="icon-btn${historyDrawerOpen ? " active" : ""}" id="btn-toggle-history" title="历史会话与锚点管理" aria-expanded="${historyDrawerOpen}" aria-controls="history-drawer">
+            ${SVG_HISTORY}
+          </button>
+          <button class="icon-btn${settingsDrawerOpen ? " active" : ""}" id="btn-settings" title="模型、思考难度、超时与预警设置" aria-expanded="${settingsDrawerOpen}">
             ${SVG_SLIDERS}
           </button>
           <button class="icon-btn" id="btn-refresh" title="刷新额度（仅重读本地会话日志与账本，不向 Codex 发送探测请求）" ${isRefreshingUsage ? "disabled" : ""}>
@@ -655,13 +780,12 @@ function renderTopQuotaBar(data: CockpitPayload): string {
           <button class="icon-btn" id="btn-reset" title="清空当前流程（保留长期账本）" ${isResetting ? "disabled" : ""}>
             ${SVG_TRASH}
           </button>
-          <button class="icon-btn${usageDrawerOpen ? " active" : ""}" id="btn-drawer" title="${usageDrawerOpen ? "收起额度详情" : "展开额度详情"}">
+          <button class="icon-btn${usageDrawerOpen ? " active" : ""}" id="btn-drawer" title="${usageDrawerOpen ? "收起额度详情" : "展开额度详情"}" aria-expanded="${usageDrawerOpen}">
             <span style="display:inline-flex;transform:${usageDrawerOpen ? "rotate(180deg)" : "none"};transition:transform 0.15s">${SVG_CHEVRON}</span>
           </button>
         </div>
       </div>
       ${drawerHtml}
-    </div>
   `;
 }
 
@@ -1132,20 +1256,19 @@ function renderDetailView(data: CockpitPayload, run: RunDetail): string {
   const finalHtml = run.final_markdown
     ? `
       <article class="md-body">${renderMarkdown(run.final_markdown)}</article>
-      <div class="md-actions">
+      ${run.final_markdown_truncated ? "" : `<div class="md-actions">
         <button class="copy-btn" id="btn-copy-md" title="复制完整回复">
           ${SVG_COPY}
           <span>${copiedNotice ? "已复制" : "复制全文"}</span>
         </button>
-      </div>
+      </div>`}
     `
     : run.error_message
       ? `<div class="cmd-expand" style="color:var(--err);margin-left:0;margin-top:14px;">${esc(run.error_message)}</div>`
       : isRunning
         ? `<div class="muted-toggle" style="margin-top:12px;cursor:default;"><span class="status-dot running"></span> 正在执行中（${esc(run.last_activity || "等待输出")}）…</div>`
-        : !groups.length && detailLoadError
-          ? `<div class="empty-state" style="margin-top:14px;"><div>未能拉取该次运行的详情文件</div><p>${esc(detailLoadError)}</p></div>`
-          : "";
+        : "";
+  const detailNotice = detailLoadError || (loadingRunDetails.has(run.run_id) ? "正在加载完整详情…" : "");
 
   const resumeBarHtml =
     !isRunning && run.session_id
@@ -1199,6 +1322,7 @@ function renderDetailView(data: CockpitPayload, run: RunDetail): string {
       ${promptToggleHtml}
       ${groupsHtml}
       ${finalHtml}
+      ${detailNotice ? `<p class="detail-load-notice" role="status">${esc(detailNotice)}</p>` : ""}
       ${resumeBarHtml}
     </main>
   `;
@@ -1206,11 +1330,14 @@ function renderDetailView(data: CockpitPayload, run: RunDetail): string {
 
 // --- Render & Event Binding ---
 function computeRenderSig(): string {
-  const activeRun = selectedRunId ? runCache[selectedRunId] ?? payload?.active_run ?? null : null;
+  const activeRun = selectedRunId ? runCache[selectedRunId] : undefined;
   return JSON.stringify({
     selectedRunId,
     usageDrawerOpen,
     settingsDrawerOpen,
+    historyDrawerOpen,
+    historyFilter,
+    historyErrorMsg,
     settingsSavedNotice,
     planStepsOpen,
     mainGroupOpen,
@@ -1225,19 +1352,76 @@ function computeRenderSig(): string {
     isResetting,
     updatedAt: payload?.state?.updated_at,
     auUpdatedAt: payload?.account_usage?.updated_at,
-    settings: payload?.settings,
+    settings: pendingSettings ?? payload?.settings,
     pinnedSessions: payload?.pinned_sessions,
+    quotaAlert: payload?.quota_alert,
+    recentSessionsLen: payload?.recent_sessions?.length,
+    recentSessions: historyDrawerOpen ? payload?.recent_sessions : undefined,
     runLen: payload?.state?.runs?.length,
     tlLen: payload?.state?.timeline?.length,
     evLen: payload?.events?.length,
     activeRunStatus: activeRun?.status,
     activeRunActs: activeRun?.activities?.length,
     activeRunMdLen: activeRun?.final_markdown?.length,
+    activeRunMdTruncated: activeRun?.final_markdown_truncated,
     activeRunTok: activeRun?.usage?.total,
+    detailLoading: loadingRunDetails.has(selectedRunId),
     detailLoadError,
     isResuming,
     resumeErrorMsg,
   });
+}
+
+function updateHistoryDrawer(slot: HTMLElement, data: CockpitPayload): void {
+  if (!historyDrawerOpen) {
+    if (slot.firstElementChild) slot.replaceChildren();
+    return;
+  }
+
+  if (!slot.firstElementChild) {
+    historyResultsHtml = "";
+    slot.innerHTML = `
+      <section class="history-drawer" id="history-drawer" aria-labelledby="history-heading">
+        <header class="history-header">
+          <h2 id="history-heading">历史会话与锚点管理</h2>
+          <input id="history-filter-input" type="search" aria-label="搜索历史会话" placeholder="搜索会话、工作区或文件" value="${esc(historyFilter)}" />
+        </header>
+        <p class="history-error" role="status"></p>
+        <div class="history-results"></div>
+      </section>
+    `;
+    const input = slot.querySelector<HTMLInputElement>("#history-filter-input")!;
+    const results = slot.querySelector<HTMLElement>(".history-results")!;
+    input.addEventListener("input", () => {
+      historyFilter = input.value;
+      if (payload) updateHistoryResults(results, payload);
+      results.scrollTop = 0;
+    });
+    results.addEventListener("click", (event) => {
+      const button = (event.target as Element).closest<HTMLButtonElement>("button");
+      if (!button || button.disabled) return;
+      const { histPinAgent, histPinSid, histResumeSid, openRun } = button.dataset;
+      if (histPinAgent) {
+        void triggerPinSession(histPinAgent, histPinSid ?? "");
+      } else if (histResumeSid) {
+        void triggerResumeSession(histResumeSid);
+      } else if (openRun) {
+        historyDrawerOpen = false;
+        void openRunDetail(openRun);
+      }
+    });
+  }
+
+  updateHistoryResults(slot.querySelector<HTMLElement>(".history-results")!, data);
+  const error = slot.querySelector<HTMLElement>(".history-error")!;
+  if (error.textContent !== historyErrorMsg) error.textContent = historyErrorMsg;
+}
+
+function updateHistoryResults(results: HTMLElement, data: CockpitPayload): void {
+  const html = renderHistorySessions(data);
+  if (html === historyResultsHtml) return;
+  results.innerHTML = html;
+  historyResultsHtml = html;
 }
 
 function render(force = false): void {
@@ -1253,47 +1437,64 @@ function render(force = false): void {
   if (!force && sig === lastRenderSig) return;
   lastRenderSig = sig;
 
-  let bodyHtml = "";
+  let bodyHtml: string;
   if (selectedRunId) {
     const activeRun =
-      (payload.active_run && payload.active_run.run_id === selectedRunId ? payload.active_run : null) ||
-      runCache[selectedRunId] ||
-      (payload.state?.runs ?? []).find((r) => r.run_id === selectedRunId) ||
-      null;
+      runCache[selectedRunId] ?? payload.state?.runs?.find((r) => r.run_id === selectedRunId);
     if (activeRun) {
-      bodyHtml = renderDetailView(payload, activeRun as RunDetail);
+      bodyHtml = renderDetailView(payload, activeRun);
     } else {
-      selectedRunId = "";
-      bodyHtml = renderMainFlowView(payload);
+      bodyHtml = `
+        <div class="detail-topbar">
+          <button class="icon-btn" id="btn-back" title="返回主流程">${SVG_BACK}</button>
+        </div>
+        <main class="canvas"><div class="empty-state" role="status">${esc(detailLoadError || "正在加载运行详情…")}</div></main>
+      `;
     }
   } else {
     bodyHtml = renderMainFlowView(payload);
   }
 
-  root.innerHTML = `
-    <div class="app-shell">
-      ${renderTopQuotaBar(payload)}
-      ${bodyHtml}
-    </div>
-  `;
+  if (!root.querySelector("#cockpit-view")) {
+    root.innerHTML = `
+      <div class="app-shell">
+        <div class="quota-bar-wrap">
+          <div id="quota-controls"></div>
+          <div id="history-slot"></div>
+        </div>
+        <div class="quota-alert-banner" role="status" hidden>
+          <strong></strong><span>建议整理断点并切号，切号后可直接续聊原会话</span>
+        </div>
+        <div id="cockpit-view"></div>
+      </div>
+    `;
+  }
 
+  root.querySelector<HTMLElement>("#quota-controls")!.innerHTML = renderTopQuotaBar(payload);
+  updateHistoryDrawer(root.querySelector<HTMLElement>("#history-slot")!, payload);
+  const banner = root.querySelector<HTMLElement>(".quota-alert-banner")!;
+  const alert = payload.quota_alert;
+  const reasons = banner.querySelector("strong")!;
+  const reasonText = alert?.alert ? alert.reasons.join(" · ") : "";
+  if (reasons.textContent !== reasonText) reasons.textContent = reasonText;
+  banner.hidden = !alert?.alert;
+  root.querySelector<HTMLElement>("#cockpit-view")!.innerHTML = bodyHtml;
   bindEvents();
 }
 
 function bindEvents(): void {
-  const toggleUsage = () => {
-    usageDrawerOpen = !usageDrawerOpen;
-    if (usageDrawerOpen) settingsDrawerOpen = false;
+  const toggleDrawer = (drawer: "usage" | "settings" | "history") => {
+    const open = !(drawer === "usage" ? usageDrawerOpen : drawer === "settings" ? settingsDrawerOpen : historyDrawerOpen);
+    usageDrawerOpen = open && drawer === "usage";
+    settingsDrawerOpen = open && drawer === "settings";
+    historyDrawerOpen = open && drawer === "history";
     render(true);
+    if (historyDrawerOpen) document.getElementById("history-filter-input")?.focus({ preventScroll: true });
   };
-  document.getElementById("toggle-drawer")?.addEventListener("click", toggleUsage);
-  document.getElementById("btn-drawer")?.addEventListener("click", toggleUsage);
-
-  document.getElementById("btn-settings")?.addEventListener("click", () => {
-    settingsDrawerOpen = !settingsDrawerOpen;
-    if (settingsDrawerOpen) usageDrawerOpen = false;
-    render(true);
-  });
+  document.getElementById("toggle-drawer")?.addEventListener("click", () => toggleDrawer("usage"));
+  document.getElementById("btn-drawer")?.addEventListener("click", () => toggleDrawer("usage"));
+  document.getElementById("btn-settings")?.addEventListener("click", () => toggleDrawer("settings"));
+  document.getElementById("btn-toggle-history")?.addEventListener("click", () => toggleDrawer("history"));
 
   document.getElementById("btn-refresh")?.addEventListener("click", () => {
     void triggerRefreshUsage();
@@ -1305,6 +1506,15 @@ function bindEvents(): void {
   // Settings controls
   document.getElementById("set-codex-model")?.addEventListener("change", (ev) => {
     void pushSettingsPatch({ codex_model: (ev.target as HTMLSelectElement).value });
+  });
+  document.getElementById("select-codex-doc-model")?.addEventListener("change", (ev) => {
+    void pushSettingsPatch({ codex_doc_model: (ev.target as HTMLSelectElement).value });
+  });
+  document.getElementById("select-quota-5h")?.addEventListener("change", (ev) => {
+    void pushSettingsPatch({ quota_stop_5h_left_pct: Number((ev.target as HTMLSelectElement).value) });
+  });
+  document.getElementById("select-quota-week")?.addEventListener("change", (ev) => {
+    void pushSettingsPatch({ quota_stop_week_left_pct: Number((ev.target as HTMLSelectElement).value) });
   });
   document.querySelectorAll<HTMLButtonElement>("[data-set-effort]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1370,7 +1580,7 @@ function bindEvents(): void {
   });
 
   // Drill into View 2
-  document.querySelectorAll<HTMLElement>("[data-open-run]").forEach((el) => {
+  document.querySelectorAll<HTMLElement>("#cockpit-view [data-open-run]").forEach((el) => {
     el.addEventListener("click", () => {
       const rid = el.dataset.openRun || "";
       if (rid) void openRunDetail(rid);
@@ -1445,65 +1655,71 @@ function bindEvents(): void {
 }
 
 function ingestRunDetails(sc: CockpitPayload): void {
-  if (sc.run_details) {
-    for (const [rid, doc] of Object.entries(sc.run_details)) {
-      if (doc && doc.run_id) runCache[rid] = doc;
-    }
+  const selectedWasTruncated = runCache[selectedRunId]?.final_markdown_truncated;
+  const details = Object.values(sc.run_details ?? {});
+  if (sc.active_run) details.push(sc.active_run);
+  for (const incoming of details) {
+    if (!incoming?.run_id) continue;
+    const existing = runCache[incoming.run_id];
+    // A running detail can lack markdown until its completion snapshot arrives.
+    if (existing?.final_markdown && !existing.final_markdown_truncated && incoming.final_markdown_truncated) continue;
+    runCache[incoming.run_id] = incoming;
   }
-  if (sc.active_run?.run_id) {
-    runCache[sc.active_run.run_id] = sc.active_run;
+
+  if (!selectedWasTruncated && runCache[selectedRunId]?.final_markdown_truncated) {
+    void loadFullRunDetail(selectedRunId);
   }
 }
 
 async function pushSettingsPatch(patch: Partial<SubagentSettings>): Promise<void> {
-  const cur: SubagentSettings = {
-    codex_model: payload?.settings?.codex_model ?? "",
-    codex_reasoning_effort: payload?.settings?.codex_reasoning_effort ?? "",
-    dsh_model: payload?.settings?.dsh_model ?? "",
-    default_timeout: payload?.settings?.default_timeout ?? 1800,
-    default_idle_timeout: payload?.settings?.default_idle_timeout ?? 300,
+  const previous = pendingSettings ?? payload?.settings;
+  pendingSettings = {
+    codex_model: previous?.codex_model ?? "",
+    codex_doc_model: previous?.codex_doc_model ?? DEFAULT_DOC_MODEL,
+    codex_reasoning_effort: previous?.codex_reasoning_effort ?? "",
+    dsh_model: previous?.dsh_model ?? "",
+    default_timeout: previous?.default_timeout ?? 1800,
+    default_idle_timeout: previous?.default_idle_timeout ?? 300,
+    quota_stop_5h_left_pct: previous?.quota_stop_5h_left_pct ?? DEFAULT_QUOTA_5H,
+    quota_stop_week_left_pct: previous?.quota_stop_week_left_pct ?? DEFAULT_QUOTA_WEEK,
     ...patch,
   };
-  if (payload) payload.settings = cur;
+  if (settingsSavedNotice === "保存中…") {
+    render(true);
+    return;
+  }
+  window.clearTimeout(settingsNoticeTimer);
   settingsSavedNotice = "保存中…";
   render(true);
 
   try {
-    if (transportMode === "mcp-app" && mcpApp) {
-      const res = await mcpApp.callServerTool({
-        name: "cockpit_save_settings",
-        arguments: {
-          codex_model: cur.codex_model,
-          codex_reasoning_effort: cur.codex_reasoning_effort,
-          dsh_model: cur.dsh_model,
-          default_timeout: cur.default_timeout,
-          default_idle_timeout: cur.default_idle_timeout,
-        },
-      });
-      const sc = (res as { structuredContent?: CockpitPayload })?.structuredContent;
-      if (sc) {
-        payload = sc;
-        ingestRunDetails(sc);
+    while (pendingSettings) {
+      const saving: SubagentSettings = pendingSettings;
+      let sc: CockpitPayload | undefined;
+      if (transportMode === "mcp-app" && mcpApp) {
+        const res = await mcpApp.callServerTool({ name: "cockpit_save_settings", arguments: { ...saving } });
+        if (!res.isError) sc = (res as { structuredContent?: CockpitPayload }).structuredContent;
+      } else {
+        const resp = await fetch("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(saving),
+        });
+        if (resp.ok) sc = (await resp.json()) as CockpitPayload;
       }
-    } else {
-      const resp = await fetch("/api/settings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(cur),
-      });
-      if (resp.ok) {
-        const sc = (await resp.json()) as CockpitPayload;
-        payload = sc;
-        ingestRunDetails(sc);
-      }
+      if (!sc?.settings) throw new Error("Settings save failed");
+      payload = sc;
+      ingestRunDetails(sc);
+      if (pendingSettings === saving) pendingSettings = null;
     }
     settingsSavedNotice = "已保存";
     render(true);
-    window.setTimeout(() => {
+    settingsNoticeTimer = window.setTimeout(() => {
       settingsSavedNotice = "";
       render(true);
     }, 1500);
   } catch {
+    pendingSettings = null;
     settingsSavedNotice = "保存失败（请重启 local-subagents MCP）";
     render(true);
   }
@@ -1582,23 +1798,72 @@ async function triggerResumeRun(runId: string, prompt: string): Promise<void> {
   }
 }
 
-async function triggerPinSession(agent: string, sessionId: string): Promise<void> {
+async function triggerResumeSession(sid: string): Promise<void> {
+  if (isResuming) return;
+  isResuming = true;
+  historyErrorMsg = "";
+  render(true);
+  const args = { session_id: sid };
   try {
+    let sc: CockpitPayload | undefined;
+    if (transportMode === "mcp-app" && mcpApp) {
+      const res = await mcpApp.callServerTool({ name: "cockpit_resume_session", arguments: args });
+      sc = (res as { structuredContent?: CockpitPayload }).structuredContent;
+    } else {
+      const resp = await fetch("/api/resume-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(args),
+      });
+      if (resp.ok) sc = (await resp.json()) as CockpitPayload;
+    }
+    if (!sc) throw new Error("Session resume failed");
+    payload = sc;
+    ingestRunDetails(sc);
+    if (sc.resume_error) {
+      historyErrorMsg = sc.resume_error;
+    } else if (sc.resumed_run_id) {
+      historyDrawerOpen = false;
+      resumeDraft = "";
+      resumeErrorMsg = "";
+      await openRunDetail(sc.resumed_run_id);
+    } else {
+      throw new Error("Missing resumed run ID");
+    }
+  } catch {
+    historyErrorMsg = "续聊失败，请稍后重试。";
+  } finally {
+    isResuming = false;
+    render(true);
+  }
+}
+
+async function triggerPinSession(agent: string, sessionId: string): Promise<void> {
+  historyErrorMsg = "";
+  const args = { agent, session_id: sessionId };
+  try {
+    let sc: CockpitPayload | undefined;
     if (transportMode === "mcp-app" && mcpApp) {
       const res = await mcpApp.callServerTool({
         name: "cockpit_pin_session",
-        arguments: { agent, session_id: sessionId },
+        arguments: args,
       });
-      const sc = (res as { structuredContent?: CockpitPayload })?.structuredContent;
-      if (sc) {
-        payload = sc;
-        ingestRunDetails(sc);
-        render(true);
-      }
+      if (!res.isError) sc = (res as { structuredContent?: CockpitPayload }).structuredContent;
+    } else {
+      const resp = await fetch("/api/pin-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(args),
+      });
+      if (resp.ok) sc = (await resp.json()) as CockpitPayload;
     }
+    if (!sc) throw new Error("Session pin failed");
+    payload = sc;
+    ingestRunDetails(sc);
   } catch {
-    // Ignore if MCP server not yet restarted
+    historyErrorMsg = "更新锚点失败，请稍后重试。";
   }
+  render(true);
 }
 
 async function openRunDetail(runId: string): Promise<void> {
@@ -1609,42 +1874,44 @@ async function openRunDetail(runId: string): Promise<void> {
   detailTokenOpen = false;
   collapsedDetailGroups.clear();
   expandedCmdIds.clear();
-  render(true);
+  const cached = runCache[runId];
+  if (!cached || cached.final_markdown_truncated || (!cached.activities && !cached.final_markdown)) {
+    await loadFullRunDetail(runId);
+  } else {
+    render(true);
+  }
+}
 
-  if (runCache[runId]?.activities || runCache[runId]?.final_markdown) {
+async function loadFullRunDetail(runId: string): Promise<void> {
+  if (loadingRunDetails.has(runId)) {
+    render();
     return;
   }
-
+  loadingRunDetails.add(runId);
+  render();
   try {
+    let run: RunDetail | null | undefined;
     if (transportMode === "mcp-app" && mcpApp) {
       const res = await mcpApp.callServerTool({
         name: "cockpit_run_detail",
         arguments: { run_id: runId },
       });
-      const sc = (res as { structuredContent?: { run?: RunDetail | null } })?.structuredContent;
-      if (sc?.run) {
-        runCache[runId] = sc.run;
-        detailLoadError = "";
-        render(true);
-      } else {
-        detailLoadError = "未找到对应的 runs/<run_id>.json 文件。";
-        render(true);
-      }
+      run = (res as { structuredContent?: { run?: RunDetail | null } }).structuredContent?.run;
     } else {
       const resp = await fetch(`/api/runs/${encodeURIComponent(runId)}`);
       if (resp.ok) {
         const data = (await resp.json()) as { run?: RunDetail | null };
-        if (data.run) {
-          runCache[runId] = data.run;
-          detailLoadError = "";
-          render(true);
-        }
+        run = data.run;
       }
     }
+    if (!run || run.final_markdown_truncated) throw new Error("Full run detail unavailable");
+    runCache[runId] = { ...run, final_markdown_truncated: false };
+    if (selectedRunId === runId) detailLoadError = "";
   } catch {
-    detailLoadError =
-      "后台 local-subagents MCP 进程尚未重启到最新版。请在 Skills & Customizations → MCP Servers 中重启 local-subagents。";
-    render(true);
+    if (selectedRunId === runId) detailLoadError = "无法加载完整运行详情，请稍后重试。";
+  } finally {
+    loadingRunDetails.delete(runId);
+    if (selectedRunId === runId) render();
   }
 }
 
