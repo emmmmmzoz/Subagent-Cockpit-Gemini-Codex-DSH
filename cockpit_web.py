@@ -157,7 +157,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
             cancel_run(rid)
             self._send_json(_snapshot(refresh_usage=False, active_run_id=rid))
             return
-        if parsed.path == "/api/pin":
+        if parsed.path in ("/api/pin", "/api/pin-session"):
             body = self._read_json_body()
             try:
                 set_pinned_session(agent=str(body.get("agent") or ""), session_id=str(body.get("session_id") or ""))

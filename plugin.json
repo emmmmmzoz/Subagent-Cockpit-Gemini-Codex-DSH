@@ -2,6 +2,7 @@
   "name": "subagent-cockpit",
   "displayName": "Subagent Cockpit",
   "version": "2.0.0",
+  "author": "emmmmmzoz",
   "description": "Orchestrate local Codex (GPT) and DeepSeek Harness (dsh) sub-agents with an interactive Subagent Cockpit MCP App, cross-plan Prompt Cache resume, and quota guardrails.",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/emmmmmzoz/Subagent-Cockpit-Gemini-Codex-DSH",
