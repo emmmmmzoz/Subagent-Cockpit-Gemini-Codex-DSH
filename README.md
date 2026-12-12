@@ -1,87 +1,105 @@
-# Subagent Cockpit (Antigravity / Gemini + Codex + DeepSeek Harness)
+# Subagent Cockpit
 
-一套面向 **Antigravity / Gemini** 主代理的本地多子代理编排 MCP 服务与原生侧边栏面板（**Subagent Cockpit**），支持统一调度本地 **Codex (GPT)** 与 **DeepSeek Harness (`dsh`)** 子代理，并提供跨计划会话续聊（保留 Prompt Cache）、跨子代理记忆交接、实时双层事件流与额度账本追踪。
+Subagent Cockpit 是 Antigravity 原生插件，在工作区内统一调度本地 Codex（GPT）和 DeepSeek Harness（DSH），并在 MCP App 中跟踪计划进度、会话和账号额度。
 
-> 本仓库仅包含脱敏后的插件服务端代码、Cockpit 前端源码及调度 Skill 模板，不包含任何本机路径、账号凭据、会话记录或项目业务文件。
+## 架构
 
----
+```mermaid
+flowchart LR
+    AG[Antigravity]
+    subgraph Plugin[Subagent Cockpit 插件]
+        Launcher[launcher.py]
+        Server[server.py]
+        Router[session_router.py]
+        Engines[engines/]
+        Cockpit[Cockpit UI · MCP App]
+        Launcher --> Server
+        Server <--> Router
+        Router <--> Engines
+        Server <--> Cockpit
+    end
+    AG <--> Launcher
+    AG <--> Cockpit
+    Engines <--> Codex[Codex CLI]
+    Engines <--> DSH[DeepSeek Harness CLI]
+```
 
-## 核心特性
+## 一键安装
 
-- **双级极简 Subagent Cockpit（MCP App）**
-  - **主流程视图**：按步骤跟踪执行计划（`plan_init` / `plan_update_step`）、各子代理耗时与 Token 消耗，支持一键停止、断点续跑及路由徽标（`锚点续聊`、`自动续聊`、`续聊`、`自动记忆交接`、`新会话`）。
-  - **详情页视图**：按思考阶段聚合折叠命令与输出预览、Token 明细气泡、手动「设为续聊锚点」锁定开关，以及直接输入框追问续跑；内置轻量本地 Web 兜底视图（[cockpit_web.py](cockpit_web.py)）。
-- **持久化 Session Registry + 强信号自动路由器**
-  - [telemetry_store.py](telemetry_store.py) 零 LLM 开销提取 `touched_files`、章节/符号关键词与摘要（≤260 字），持久化保存于 `session_registry.json`；切换新 `plan` 时历史 `runs/*.json` 自动归档至 `archive/` 而非删除。
-  - [server.py](server.py) 支持 `session_mode: "auto" | "resume" | "new"`：同工作区空闲会话按文件与关键词强信号自动原生续聊；超轮次/超时效或跨引擎自动降级为结构化只读记忆交接（`inherit_run_ids` / `inherit_plan_memory`）；同 `session_id` 并发自动排队防写坏。
-- **难度分流、模型锁定与安全防护**
-  - 全局调度规范 [skills/subagent-dispatcher/SKILL.md](skills/subagent-dispatcher/SKILL.md)：
-    - **Codex** 负责高难度代码修改、逻辑审查与复杂工程分析（正文文本编辑专用 `gpt-6.1-sol`，其余场景使用 `gpt-6.2-sol`）；**DSH** 负责低难度文档阅读与按主代理指令改文档。
-    - **Cockpit 优先锁定**：面板中显式设置的 `reasoning_effort`（如 `xhigh`）会锁定生效，屏蔽调用方降级传参。
-    - **并发与防封护栏**：Codex 全局默认 `Semaphore(3)`（上限 ≤4）+ 相邻启动错峰 `2.0s` + 非心跳报错/限流 `[NO_AUTO_RETRY]` 立即停报；支持 5h 窗口 ≤8% / 周窗口 ≤1% 额度预警停机并保留完整续聊断点。
-- **纯本地账号额度与 Token 账本**
-  - [usage_collector.py](usage_collector.py) 严格只读解析本地 `~/.codex/sessions/*.jsonl` 获取 5h / 周窗口剩余额度（刷新按钮绝不向 Codex 发探测消息），并持久化今日 / 7 日 / 累计本地 Token 账本。
+使用完整的 v2.0.0 包。安装需要 Python 3.10+ 和 Git。请确保 Antigravity 的 `PATH` 上可执行 `python`，并安装你计划使用的 `codex` 或 `dsh` CLI。
 
----
+Windows PowerShell 5.1+：
 
-## 目录结构
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/emmmmmzoz/Subagent-Cockpit-Gemini-Codex-DSH/main/install.ps1')))
+```
+
+macOS / Linux Bash：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/emmmmmzoz/Subagent-Cockpit-Gemini-Codex-DSH/main/install.sh | bash -s --
+```
+
+已克隆仓库时，可直接运行 `./install.ps1` 或 `bash install.sh`。默认安装到 `~/.gemini/config/plugins/subagent-cockpit`，首次远程安装需要目标目录为空。通过 `-TargetDir <目录>` 或 `--target <目录>` 可指定安装位置。更新现有安装时，从更新后的仓库再次运行安装脚本。
+
+发布包内置 `extension/dist/cockpit.html`，常规安装无需 Node.js。页面缺失或传入 `-RebuildUi` / `--rebuild-ui` 时，安装脚本才使用 npm 构建。运行结束后，查看 Doctor 检查结果，并在 Antigravity 的 **Customizations → Installed** 启用或刷新 **Subagent Cockpit**。插件会加载自带的 MCP 配置和调度技能。[Antigravity 原生插件文档](https://antigravity.google/docs/build-plugins/)
+
+## 功能矩阵
+
+| 功能 | v2.0.0 行为 |
+| --- | --- |
+| Cockpit UI | 在 MCP App 中查看计划步骤、实时事件和 Token 用量，停止或续跑任务。 |
+| History Drawer（历史抽屉） | 浏览当前与归档运行记录，查看摘要并定位可续聊的会话。 |
+| Quota Alerts（额度预警） | 读取本地 Codex 额度记录。默认剩余 5 小时额度 ≤ 8% 或每周额度 ≤ 1% 时停止调度并保存换号断点。可在 Cockpit Settings 调整阈值。 |
+| Cross-Plan Auto-Resume（跨计划自动续聊） | 根据工作区、文件和主题匹配既有会话，复用 Prompt Cache。跨引擎时使用只读的结构化交接摘要。 |
+| Modular Engines（模块化引擎） | Codex 负责高难度代码与逻辑审查，DSH 负责文档阅读和按指示编辑。Codex 正文编辑使用 `doc_model`，默认 `gpt-6.1-sol`。 |
+
+## 发布包目录
 
 ```text
-├── server.py                         # MCP 主服务（Codex/DSH 调度、会话路由、MCP App 接口）
-├── telemetry_store.py                # 状态持久化、历史归档与零成本 Session Registry
-├── usage_collector.py                # Codex 本地 session JSONL 额度读取与 DSH 路由/账本
-├── cockpit_web.py                    # 可选独立本地 Web 预览服务
-├── requirements.txt                  # Python 依赖 (mcp>=1.6.0)
-├── mcp_config.example.json           # Antigravity MCP 配置示例
-├── extension/                        # Subagent Cockpit 前端源码 (TypeScript + esbuild)
-│   ├── package.json
-│   ├── package-lock.json
-│   ├── build.mjs
-│   └── src/
-│       ├── app.ts
-│       └── styles.css
-└── skills/
-    └── subagent-dispatcher/
-        └── SKILL.md                  # 全局调度 Skill 规范
+├── plugin.json                        # 原生插件清单
+├── mcp_config.json                    # 插件自带的 MCP 服务配置
+├── mcp_config.example.json            # 手动注册示例
+├── install.ps1 / install.sh           # 安装与 Doctor 检查
+├── launcher.py                        # 启动入口，优先使用插件 .venv
+├── server.py                          # MCP 工具与 Cockpit 资源
+├── session_router.py                  # 会话匹配、续聊与交接
+├── engines/                           # Codex 和 DSH 引擎
+├── telemetry_store.py                 # 会话注册表、归档和设置
+├── usage_collector.py                 # 本地账号额度与 Token 账本
+├── cockpit_web.py                     # 可选本地 Web 预览
+├── assets/logo.svg                    # 插件图标
+├── extension/
+│   ├── src/                           # Cockpit 前端源码
+│   └── dist/cockpit.html              # 预构建 MCP App 页面
+├── skills/subagent-dispatcher/SKILL.md # 调度与安全规范
+├── tests/                             # Python 单元测试
+└── requirements.txt                   # Python 依赖
 ```
 
----
+原生安装在 `${PLUGIN_DATA}` 保存 `settings.json`、`session_registry.json`、`usage_ledger.json` 和历史运行记录。手动安装可指定数据目录，默认使用仓库内的 `telemetry/`。
 
-## 快速安装
+## 手动注册 MCP 服务
 
-### 1. 构建 Subagent Cockpit 前端
+需要单独注册 MCP 服务时，先安装 Python 依赖，再把 [配置示例](mcp_config.example.json) 中的 `local_subagents` 加入 Antigravity 的 MCP 配置。将 `<PATH_TO_REPO>` 换成完整包的绝对路径。可以删除 `--data-dir` 及其值，改用 `SUBAGENT_TELEMETRY_DIR`，或同时省略这两项来使用默认目录。删除 `env` 中未设置的占位项。
+
+| 可选环境变量 | 用途 |
+| --- | --- |
+| `SUBAGENT_TELEMETRY_DIR` | 手动指定遥测、账本、设置和归档目录。 |
+| `CODEX_CLI_PATH` / `DSH_CLI_PATH` | 显式指定 CLI 的可执行文件路径。 |
+| `CODEX_MAX_CONCURRENCY` | Codex 进程并发上限，默认 `3`，最大 `4`。 |
+| `CODEX_LAUNCH_STAGGER_SEC` | 相邻 Codex 启动的最小间隔，默认 `2.0` 秒。 |
+
+在 Customizations 启用新注册的服务，并按需导入 [调度技能](skills/subagent-dispatcher/SKILL.md)。
+
+## 开发与验证
+
+以下命令在仓库根目录运行。前端构建使用 Node.js 22。
 
 ```bash
-cd extension
-npm install
-npm run build
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+(cd extension && npm ci && npm run build)
 ```
 
-构建产物将输出到 `extension/dist/cockpit.html`（已加入 `.gitignore`，运行后由 `server.py` 动态读取）。
-
-### 2. 准备 Python 环境
-
-```bash
-python -m venv .venv
-# Windows PowerShell:
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-```
-
-### 3. 注册 MCP 服务与全局 Skill
-
-1. 参考 [mcp_config.example.json](mcp_config.example.json)，将 `local-subagents` 添加到你的 Antigravity MCP 配置文件（如 `~/.gemini/config/mcp_config.json`），将 `<PATH_TO_REPO>` 替换为本仓库实际路径，不需要的可选环境变量可直接删去。
-2. 将 [skills/subagent-dispatcher/SKILL.md](skills/subagent-dispatcher/SKILL.md) 复制到 `~/.gemini/config/skills/subagent-dispatcher/SKILL.md`。
-3. 在 Antigravity 的 **Skills & Customizations → MCP Servers** 中启用或重启 `local-subagents`。
-
----
-
-## 可选环境变量
-
-| 变量名 | 默认值 | 说明 |
-|---|---|---|
-| `SUBAGENT_TELEMETRY_DIR` | `<repo>/telemetry` | 自定义遥测、账本、`archive/` 与 `session_registry.json` 存储目录（例如放到大容量磁盘） |
-| `CODEX_CLI_PATH` | 自动发现（Codex config / Appx / PATH） | 显式指定本机 `codex.exe` 路径 |
-| `DSH_CLI_PATH` | 自动发现（PATH / 默认安装路径） | 显式指定本机 `dsh.cmd` / `dsh` 路径 |
-| `CODEX_MAX_CONCURRENCY` | `3`（上限钳位 4） | Codex 最大并发进程数 |
-| `CODEX_LAUNCH_STAGGER_SEC` | `2.0`（下限 1.5s） | 相邻两次拉起 Codex 进程的最小错峰间隔（秒） |
+构建会生成 `extension/dist/cockpit.html`。打包分支需要合入提供启动入口、模块化后端、Cockpit 更新、图标、预构建页面及测试的提交，才能完成发布包的端到端验证。

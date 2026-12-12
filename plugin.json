@@ -1,0 +1,13 @@
+{
+  "name": "subagent-cockpit",
+  "displayName": "Subagent Cockpit",
+  "version": "2.0.0",
+  "description": "Orchestrate local Codex (GPT) and DeepSeek Harness (dsh) sub-agents with an interactive Subagent Cockpit MCP App, cross-plan Prompt Cache resume, and quota guardrails.",
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/emmmmmzoz/Subagent-Cockpit-Gemini-Codex-DSH",
+  "suggestedPrompts": [
+    "Open Subagent Cockpit and show my remaining Codex quota for the 5-hour and weekly windows.",
+    "Have Codex review the current code changes for logic errors, then ask DSH to update the documentation based on the findings.",
+    "Show active and historical sessions for this workspace and identify the session I can resume for my latest task."
+  ]
+}

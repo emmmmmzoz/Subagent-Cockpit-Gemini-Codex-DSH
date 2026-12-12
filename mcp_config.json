@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "local_subagents": {
+      "command": "python",
+      "args": [
+        "${PLUGIN_ROOT}/launcher.py",
+        "--data-dir",
+        "${PLUGIN_DATA}"
+      ]
+    }
+  }
+}
