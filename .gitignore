@@ -5,7 +5,6 @@ __pycache__/
 *$py.class
 telemetry/
 extension/node_modules/
-extension/dist/
 .env
 *.bak
 *.log

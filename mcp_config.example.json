@@ -1,14 +1,16 @@
 {
   "mcpServers": {
-    "local-subagents": {
-      "command": "<PATH_TO_REPO>/.venv/Scripts/python.exe",
+    "local_subagents": {
+      "command": "python",
       "args": [
-        "<PATH_TO_REPO>/server.py"
+        "<PATH_TO_REPO>/launcher.py",
+        "--data-dir",
+        "<OPTIONAL_TELEMETRY_DIR>"
       ],
       "env": {
-        "SUBAGENT_TELEMETRY_DIR": "<OPTIONAL_CUSTOM_TELEMETRY_DIR>",
-        "CODEX_CLI_PATH": "<OPTIONAL_PATH_TO_CODEX_EXE>",
-        "DSH_CLI_PATH": "<OPTIONAL_PATH_TO_DSH_CMD>",
+        "SUBAGENT_TELEMETRY_DIR": "<OPTIONAL_TELEMETRY_DIR>",
+        "CODEX_CLI_PATH": "<OPTIONAL_PATH_TO_CODEX>",
+        "DSH_CLI_PATH": "<OPTIONAL_PATH_TO_DSH>",
         "CODEX_MAX_CONCURRENCY": "3",
         "CODEX_LAUNCH_STAGGER_SEC": "2.0"
       }
