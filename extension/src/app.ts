@@ -271,6 +271,10 @@ let historyDrawerOpen = false;
 let historyFilter = "";
 let historyErrorMsg = "";
 let historyResultsHtml = "";
+let quotaControlsHtml = "";
+let cockpitBodyHtml = "";
+let settingsDeferredSync = false;
+let settingsRevision = 0;
 let pendingSettings: SubagentSettings | null = null;
 let settingsSavedNotice = "";
 let settingsNoticeTimer = 0;
@@ -512,7 +516,30 @@ function renderQuotaOptions(values: number[], recommended: number, selected: num
   }).join("");
 }
 
-function renderSettingsDrawer(data: CockpitPayload): string {
+interface SettingsViewModel {
+  s: SubagentSettings;
+  codexModelVal: string;
+  codexModelOpts: string;
+  codexModelSub: string;
+  docModelVal: string;
+  docModelOpts: string;
+  effortVal: string;
+  effortSub: string;
+  effortBtns: string;
+  dshModelVal: string;
+  dshModelOpts: string;
+  dshModelSub: string;
+  idleVal: string;
+  idleOpts: string;
+  totalVal: string;
+  totalOpts: string;
+  quota5hVal: string;
+  quota5hOpts: string;
+  quotaWeekVal: string;
+  quotaWeekOpts: string;
+}
+
+function buildSettingsViewModel(data: CockpitPayload): SettingsViewModel {
   const s: SubagentSettings = pendingSettings ?? data.settings ?? {
     codex_model: "",
     codex_reasoning_effort: "",
@@ -535,15 +562,16 @@ function renderSettingsDrawer(data: CockpitPayload): string {
     "ultra",
   ];
 
+  const codexModelVal = s.codex_model || "";
   const codexModelOpts = [
-    `<option value=""${!s.codex_model ? " selected" : ""}>跟随桌面默认 (${esc(data.account_usage?.codex?.last_model || "gpt-6.2-sol")})</option>`,
+    `<option value=""${!codexModelVal ? " selected" : ""}>跟随桌面默认 (${esc(data.account_usage?.codex?.last_model || "gpt-6.2-sol")})</option>`,
     ...codexModels.map(
       (m) =>
-        `<option value="${esc(m.slug)}"${s.codex_model === m.slug ? " selected" : ""}>${esc(m.display_name || m.slug)} (${esc(m.slug)})</option>`
+        `<option value="${esc(m.slug)}"${codexModelVal === m.slug ? " selected" : ""}>${esc(m.display_name || m.slug)} (${esc(m.slug)})</option>`
     ),
   ].join("");
 
-  const docModel = s.codex_doc_model ?? DEFAULT_DOC_MODEL;
+  const docModelVal = s.codex_doc_model ?? DEFAULT_DOC_MODEL;
   const docModels = new Map([
     ["", "跟随主模型 / 禁用分流"],
     [DEFAULT_DOC_MODEL, DEFAULT_DOC_MODEL],
@@ -552,83 +580,115 @@ function renderSettingsDrawer(data: CockpitPayload): string {
   for (const { slug, display_name } of codexModels) {
     if (!docModels.has(slug)) docModels.set(slug, display_name && display_name !== slug ? `${display_name} (${slug})` : slug);
   }
-  if (!docModels.has(docModel)) docModels.set(docModel, docModel);
+  if (!docModels.has(docModelVal)) docModels.set(docModelVal, docModelVal);
   const docModelOpts = Array.from(docModels, ([value, label]) =>
-    `<option value="${esc(value)}"${docModel === value ? " selected" : ""}>${esc(label)}</option>`
+    `<option value="${esc(value)}"${docModelVal === value ? " selected" : ""}>${esc(label)}</option>`
   ).join("");
 
+  const effortVal = s.codex_reasoning_effort || "";
   const effortBtns = [
-    `<button class="effort-btn${!s.codex_reasoning_effort ? " active" : ""}" data-set-effort="">默认</button>`,
+    `<button type="button" class="effort-btn${!effortVal ? " active" : ""}" data-set-effort="">默认</button>`,
     ...efforts.map(
       (lv) =>
-        `<button class="effort-btn${s.codex_reasoning_effort === lv ? " active" : ""}" data-set-effort="${esc(lv)}">${esc(lv)}</button>`
+        `<button type="button" class="effort-btn${effortVal === lv ? " active" : ""}" data-set-effort="${esc(lv)}">${esc(lv)}</button>`
     ),
   ].join("");
 
+  const dshModelVal = s.dsh_model || "";
   const dshModelOpts = [
-    `<option value=""${!s.dsh_model ? " selected" : ""}>跟随 headless 默认 (${esc(data.account_usage?.dsh?.provider || "deepseek-official")}/${esc(data.account_usage?.dsh?.default_model || "deepseek-chat")})</option>`,
+    `<option value=""${!dshModelVal ? " selected" : ""}>跟随 headless 默认 (${esc(data.account_usage?.dsh?.provider || "deepseek-official")}/${esc(data.account_usage?.dsh?.default_model || "deepseek-chat")})</option>`,
     ...dshModels.map(
-      (m) => `<option value="${esc(m.value)}"${s.dsh_model === m.value ? " selected" : ""}>${esc(m.label)}</option>`
+      (m) => `<option value="${esc(m.value)}"${dshModelVal === m.value ? " selected" : ""}>${esc(m.label)}</option>`
     ),
   ].join("");
 
+  const idleVal = String(s.default_idle_timeout ?? 300);
   const idleOpts = [
     [180, "3 分钟无输出"],
     [300, "5 分钟无输出 (推荐)"],
     [600, "10 分钟无输出"],
     [0, "不限空闲时间"],
   ]
-    .map(([v, lbl]) => `<option value="${v}"${s.default_idle_timeout === v ? " selected" : ""}>${lbl}</option>`)
+    .map(([v, lbl]) => `<option value="${v}"${String(v) === idleVal ? " selected" : ""}>${lbl}</option>`)
     .join("");
 
+  const totalVal = String(s.default_timeout ?? 1800);
   const totalOpts = [
     [900, "15 分钟"],
     [1800, "30 分钟 (推荐)"],
     [3600, "60 分钟"],
     [0, "不限总时长 (仅看心跳)"],
   ]
-    .map(([v, lbl]) => `<option value="${v}"${s.default_timeout === v ? " selected" : ""}>${lbl}</option>`)
+    .map(([v, lbl]) => `<option value="${v}"${String(v) === totalVal ? " selected" : ""}>${lbl}</option>`)
     .join("");
 
+  const quota5hNum = s.quota_stop_5h_left_pct ?? DEFAULT_QUOTA_5H;
+  const quotaWeekNum = s.quota_stop_week_left_pct ?? DEFAULT_QUOTA_WEEK;
+
+  return {
+    s,
+    codexModelVal,
+    codexModelOpts,
+    codexModelSub: codexModelVal || "默认",
+    docModelVal,
+    docModelOpts,
+    effortVal,
+    effortSub: effortVal || "模型默认",
+    effortBtns,
+    dshModelVal,
+    dshModelOpts,
+    dshModelSub: shortModelName(dshModelVal || data.account_usage?.dsh?.default_model),
+    idleVal,
+    idleOpts,
+    totalVal,
+    totalOpts,
+    quota5hVal: String(quota5hNum),
+    quota5hOpts: renderQuotaOptions([0, 5, 8, 10, 15, 20], DEFAULT_QUOTA_5H, quota5hNum),
+    quotaWeekVal: String(quotaWeekNum),
+    quotaWeekOpts: renderQuotaOptions([0, 1, 3, 5, 8, 10], DEFAULT_QUOTA_WEEK, quotaWeekNum),
+  };
+}
+
+function renderSettingsDrawer(vm: SettingsViewModel): string {
   return `
     <div class="settings-drawer">
       <div class="field">
-        <div class="field-label"><span>Codex 默认模型</span><span class="drawer-sub">${esc(s.codex_model || "默认")}</span></div>
-        <select id="set-codex-model">${codexModelOpts}</select>
+        <div class="field-label"><span>Codex 默认模型</span><span class="drawer-sub" id="sub-codex-model">${esc(vm.codexModelSub)}</span></div>
+        <select id="set-codex-model">${vm.codexModelOpts}</select>
       </div>
       <div class="field">
-        <div class="field-label"><span>Codex 思考难度 (Reasoning Effort)</span><span class="drawer-sub">${esc(s.codex_reasoning_effort || "模型默认")}</span></div>
-        <div class="effort-group">${effortBtns}</div>
+        <div class="field-label"><span>Codex 思考难度 (Reasoning Effort)</span><span class="drawer-sub" id="sub-codex-effort">${esc(vm.effortSub)}</span></div>
+        <div class="effort-group" id="settings-effort-group">${vm.effortBtns}</div>
       </div>
       <div class="field">
         <label class="field-label" for="select-codex-doc-model">Codex 文档专用模型 (Doc Prose Model)</label>
-        <select id="select-codex-doc-model">${docModelOpts}</select>
+        <select id="select-codex-doc-model">${vm.docModelOpts}</select>
       </div>
       <div class="field">
-        <div class="field-label"><span>DSH 默认模型 / 路由</span><span class="drawer-sub">${esc(shortModelName(s.dsh_model || data.account_usage?.dsh?.default_model))}</span></div>
-        <select id="set-dsh-model">${dshModelOpts}</select>
+        <div class="field-label"><span>DSH 默认模型 / 路由</span><span class="drawer-sub" id="sub-dsh-model">${esc(vm.dshModelSub)}</span></div>
+        <select id="set-dsh-model">${vm.dshModelOpts}</select>
       </div>
       <div class="field">
         <div class="field-label"><span>超时保护（有输出即自动续命）</span></div>
         <div class="field-pair">
-          <select id="set-idle-timeout" title="空闲心跳超时">${idleOpts}</select>
-          <select id="set-total-timeout" title="单次总时长上限">${totalOpts}</select>
+          <select id="set-idle-timeout" title="空闲心跳超时">${vm.idleOpts}</select>
+          <select id="set-total-timeout" title="单次总时长上限">${vm.totalOpts}</select>
         </div>
       </div>
       <div class="field" role="group" aria-labelledby="quota-threshold-label">
         <div class="field-label" id="quota-threshold-label">额度停机预警阈值</div>
         <div class="field-pair">
           <label class="field">5h 窗口剩余 ≤
-            <select id="select-quota-5h">${renderQuotaOptions([0, 5, 8, 10, 15, 20], DEFAULT_QUOTA_5H, s.quota_stop_5h_left_pct ?? DEFAULT_QUOTA_5H)}</select>
+            <select id="select-quota-5h">${vm.quota5hOpts}</select>
           </label>
           <label class="field">周窗口剩余 ≤
-            <select id="select-quota-week">${renderQuotaOptions([0, 1, 3, 5, 8, 10], DEFAULT_QUOTA_WEEK, s.quota_stop_week_left_pct ?? DEFAULT_QUOTA_WEEK)}</select>
+            <select id="select-quota-week">${vm.quotaWeekOpts}</select>
           </label>
         </div>
       </div>
       <div class="drawer-foot">
         <span>优先级: 对话临时指定 &gt; 此处面板预设 &gt; 本地配置文件默认</span>
-        <span style="color:var(--ok)">${esc(settingsSavedNotice)}</span>
+        <span id="settings-saved-notice" style="color:var(--ok)">${esc(settingsSavedNotice)}</span>
       </div>
     </div>
   `;
@@ -701,9 +761,7 @@ function renderTopQuotaBar(data: CockpitPayload): string {
   const dshSeg = `<span class="qb-seg"><strong>DSH</strong> <span>${esc(dshModelLabel)}</span> <span class="qb-tok">今日 ${fmtTok(dshTodayTok)}</span></span>`;
 
   let drawerHtml = "";
-  if (settingsDrawerOpen) {
-    drawerHtml = renderSettingsDrawer(data);
-  } else if (usageDrawerOpen) {
+  if (usageDrawerOpen) {
     const codexLedger = codex?.ledger ?? data.ledger?.codex;
     const dshLedger = dsh?.ledger ?? data.ledger?.dsh;
     const weekRow = codex?.secondary
@@ -1424,11 +1482,123 @@ function updateHistoryResults(results: HTMLElement, data: CockpitPayload): void 
   historyResultsHtml = html;
 }
 
+function updateSettingsDrawer(slot: HTMLElement, data: CockpitPayload): void {
+  if (!settingsDrawerOpen) {
+    if (slot.firstElementChild) slot.replaceChildren();
+    settingsDeferredSync = false;
+    return;
+  }
+
+  const vm = buildSettingsViewModel(data);
+  if (!slot.firstElementChild) {
+    slot.innerHTML = renderSettingsDrawer(vm);
+    const initSelectSig = (id: string, opts: string) => {
+      const el = slot.querySelector<HTMLSelectElement>(`#${id}`);
+      if (el) el.dataset.optsSig = opts.replace(/ selected/g, "");
+    };
+    initSelectSig("set-codex-model", vm.codexModelOpts);
+    initSelectSig("select-codex-doc-model", vm.docModelOpts);
+    initSelectSig("set-dsh-model", vm.dshModelOpts);
+    initSelectSig("set-idle-timeout", vm.idleOpts);
+    initSelectSig("set-total-timeout", vm.totalOpts);
+    initSelectSig("select-quota-5h", vm.quota5hOpts);
+    initSelectSig("select-quota-week", vm.quotaWeekOpts);
+    const effortGroup = slot.querySelector<HTMLElement>("#settings-effort-group");
+    if (effortGroup) effortGroup.dataset.sig = vm.effortBtns;
+    return;
+  }
+
+  // Update status/subtitle text and controls in-place so open <select> menus are never destroyed.
+  const setText = (id: string, text: string) => {
+    const el = slot.querySelector<HTMLElement>(`#${id}`);
+    if (el && el.textContent !== text) el.textContent = text;
+  };
+  setText("sub-codex-model", vm.codexModelSub);
+  setText("sub-codex-effort", vm.effortSub);
+  setText("sub-dsh-model", vm.dshModelSub);
+  setText("settings-saved-notice", settingsSavedNotice);
+
+  const effortGroup = slot.querySelector<HTMLElement>("#settings-effort-group");
+  if (effortGroup && effortGroup.dataset.sig !== vm.effortBtns) {
+    effortGroup.innerHTML = vm.effortBtns;
+    effortGroup.dataset.sig = vm.effortBtns;
+  }
+
+  const syncSelect = (id: string, optsHtml: string, value: string) => {
+    const el = slot.querySelector<HTMLSelectElement>(`#${id}`);
+    if (!el) return;
+    const optsSig = optsHtml.replace(/ selected/g, "");
+    if (document.activeElement === el) {
+      if (el.dataset.optsSig !== optsSig) settingsDeferredSync = true;
+      return;
+    }
+    if (el.dataset.optsSig !== optsSig) {
+      el.innerHTML = optsHtml;
+      el.dataset.optsSig = optsSig;
+    }
+    if (el.value !== value) el.value = value;
+  };
+
+  syncSelect("set-codex-model", vm.codexModelOpts, vm.codexModelVal);
+  syncSelect("select-codex-doc-model", vm.docModelOpts, vm.docModelVal);
+  syncSelect("set-dsh-model", vm.dshModelOpts, vm.dshModelVal);
+  syncSelect("set-idle-timeout", vm.idleOpts, vm.idleVal);
+  syncSelect("set-total-timeout", vm.totalOpts, vm.totalVal);
+  syncSelect("select-quota-5h", vm.quota5hOpts, vm.quota5hVal);
+  syncSelect("select-quota-week", vm.quotaWeekOpts, vm.quotaWeekVal);
+}
+
+function bindSettingsSlotEvents(slot: HTMLElement): void {
+  slot.addEventListener("change", (ev) => {
+    const target = ev.target;
+    if (!(target instanceof HTMLSelectElement)) return;
+    switch (target.id) {
+      case "set-codex-model":
+        void pushSettingsPatch({ codex_model: target.value });
+        break;
+      case "select-codex-doc-model":
+        void pushSettingsPatch({ codex_doc_model: target.value });
+        break;
+      case "select-quota-5h":
+        void pushSettingsPatch({ quota_stop_5h_left_pct: Number(target.value) });
+        break;
+      case "select-quota-week":
+        void pushSettingsPatch({ quota_stop_week_left_pct: Number(target.value) });
+        break;
+      case "set-dsh-model":
+        void pushSettingsPatch({ dsh_model: target.value });
+        break;
+      case "set-idle-timeout":
+        void pushSettingsPatch({ default_idle_timeout: Number(target.value) });
+        break;
+      case "set-total-timeout":
+        void pushSettingsPatch({ default_timeout: Number(target.value) });
+        break;
+    }
+  });
+  slot.addEventListener("click", (ev) => {
+    const btn = (ev.target as Element | null)?.closest<HTMLButtonElement>("[data-set-effort]");
+    if (!btn) return;
+    void pushSettingsPatch({ codex_reasoning_effort: btn.dataset.setEffort ?? "" });
+  });
+  slot.addEventListener("focusout", (ev) => {
+    if (!(ev.target instanceof HTMLSelectElement) && !settingsDeferredSync) return;
+    window.setTimeout(() => {
+      if (payload && settingsDrawerOpen) {
+        settingsDeferredSync = false;
+        updateSettingsDrawer(slot, payload);
+      }
+    }, 0);
+  });
+}
+
 function render(force = false): void {
   const root = document.getElementById("root");
   if (!root) return;
 
   if (!payload) {
+    quotaControlsHtml = "";
+    cockpitBodyHtml = "";
     root.innerHTML = `<div class="app-shell"><main class="canvas"><div class="empty-state">正在连接 Subagent Cockpit…</div></main></div>`;
     return;
   }
@@ -1456,10 +1626,13 @@ function render(force = false): void {
   }
 
   if (!root.querySelector("#cockpit-view")) {
+    quotaControlsHtml = "";
+    cockpitBodyHtml = "";
     root.innerHTML = `
       <div class="app-shell">
         <div class="quota-bar-wrap">
           <div id="quota-controls"></div>
+          <div id="settings-slot"></div>
           <div id="history-slot"></div>
         </div>
         <div class="quota-alert-banner" role="status" hidden>
@@ -1468,9 +1641,18 @@ function render(force = false): void {
         <div id="cockpit-view"></div>
       </div>
     `;
+    bindSettingsSlotEvents(root.querySelector<HTMLElement>("#settings-slot")!);
   }
 
-  root.querySelector<HTMLElement>("#quota-controls")!.innerHTML = renderTopQuotaBar(payload);
+  const quotaEl = root.querySelector<HTMLElement>("#quota-controls")!;
+  const nextQuotaHtml = renderTopQuotaBar(payload);
+  if (nextQuotaHtml !== quotaControlsHtml) {
+    quotaEl.innerHTML = nextQuotaHtml;
+    quotaControlsHtml = nextQuotaHtml;
+    bindQuotaBarEvents(quotaEl);
+  }
+
+  updateSettingsDrawer(root.querySelector<HTMLElement>("#settings-slot")!, payload);
   updateHistoryDrawer(root.querySelector<HTMLElement>("#history-slot")!, payload);
   const banner = root.querySelector<HTMLElement>(".quota-alert-banner")!;
   const alert = payload.quota_alert;
@@ -1478,11 +1660,16 @@ function render(force = false): void {
   const reasonText = alert?.alert ? alert.reasons.join(" · ") : "";
   if (reasons.textContent !== reasonText) reasons.textContent = reasonText;
   banner.hidden = !alert?.alert;
-  root.querySelector<HTMLElement>("#cockpit-view")!.innerHTML = bodyHtml;
-  bindEvents();
+
+  const viewEl = root.querySelector<HTMLElement>("#cockpit-view")!;
+  if (bodyHtml !== cockpitBodyHtml) {
+    viewEl.innerHTML = bodyHtml;
+    cockpitBodyHtml = bodyHtml;
+    bindBodyEvents();
+  }
 }
 
-function bindEvents(): void {
+function bindQuotaBarEvents(container: HTMLElement): void {
   const toggleDrawer = (drawer: "usage" | "settings" | "history") => {
     const open = !(drawer === "usage" ? usageDrawerOpen : drawer === "settings" ? settingsDrawerOpen : historyDrawerOpen);
     usageDrawerOpen = open && drawer === "usage";
@@ -1491,45 +1678,20 @@ function bindEvents(): void {
     render(true);
     if (historyDrawerOpen) document.getElementById("history-filter-input")?.focus({ preventScroll: true });
   };
-  document.getElementById("toggle-drawer")?.addEventListener("click", () => toggleDrawer("usage"));
-  document.getElementById("btn-drawer")?.addEventListener("click", () => toggleDrawer("usage"));
-  document.getElementById("btn-settings")?.addEventListener("click", () => toggleDrawer("settings"));
-  document.getElementById("btn-toggle-history")?.addEventListener("click", () => toggleDrawer("history"));
+  container.querySelector("#toggle-drawer")?.addEventListener("click", () => toggleDrawer("usage"));
+  container.querySelector("#btn-drawer")?.addEventListener("click", () => toggleDrawer("usage"));
+  container.querySelector("#btn-settings")?.addEventListener("click", () => toggleDrawer("settings"));
+  container.querySelector("#btn-toggle-history")?.addEventListener("click", () => toggleDrawer("history"));
 
-  document.getElementById("btn-refresh")?.addEventListener("click", () => {
+  container.querySelector("#btn-refresh")?.addEventListener("click", () => {
     void triggerRefreshUsage();
   });
-  document.getElementById("btn-reset")?.addEventListener("click", () => {
+  container.querySelector("#btn-reset")?.addEventListener("click", () => {
     void triggerResetPanel();
   });
+}
 
-  // Settings controls
-  document.getElementById("set-codex-model")?.addEventListener("change", (ev) => {
-    void pushSettingsPatch({ codex_model: (ev.target as HTMLSelectElement).value });
-  });
-  document.getElementById("select-codex-doc-model")?.addEventListener("change", (ev) => {
-    void pushSettingsPatch({ codex_doc_model: (ev.target as HTMLSelectElement).value });
-  });
-  document.getElementById("select-quota-5h")?.addEventListener("change", (ev) => {
-    void pushSettingsPatch({ quota_stop_5h_left_pct: Number((ev.target as HTMLSelectElement).value) });
-  });
-  document.getElementById("select-quota-week")?.addEventListener("change", (ev) => {
-    void pushSettingsPatch({ quota_stop_week_left_pct: Number((ev.target as HTMLSelectElement).value) });
-  });
-  document.querySelectorAll<HTMLButtonElement>("[data-set-effort]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      void pushSettingsPatch({ codex_reasoning_effort: btn.dataset.setEffort ?? "" });
-    });
-  });
-  document.getElementById("set-dsh-model")?.addEventListener("change", (ev) => {
-    void pushSettingsPatch({ dsh_model: (ev.target as HTMLSelectElement).value });
-  });
-  document.getElementById("set-idle-timeout")?.addEventListener("change", (ev) => {
-    void pushSettingsPatch({ default_idle_timeout: Number((ev.target as HTMLSelectElement).value) });
-  });
-  document.getElementById("set-total-timeout")?.addEventListener("change", (ev) => {
-    void pushSettingsPatch({ default_timeout: Number((ev.target as HTMLSelectElement).value) });
-  });
+function bindBodyEvents(): void {
 
   // Stop running subagent button (works in both Main Flow and Detail View)
   document.querySelectorAll<HTMLButtonElement>("[data-stop-run]").forEach((btn) => {
@@ -1672,6 +1834,7 @@ function ingestRunDetails(sc: CockpitPayload): void {
 }
 
 async function pushSettingsPatch(patch: Partial<SubagentSettings>): Promise<void> {
+  settingsRevision += 1;
   const previous = pendingSettings ?? payload?.settings;
   pendingSettings = {
     codex_model: previous?.codex_model ?? "",
@@ -1709,6 +1872,7 @@ async function pushSettingsPatch(patch: Partial<SubagentSettings>): Promise<void
       }
       if (!sc?.settings) throw new Error("Settings save failed");
       payload = sc;
+      settingsRevision += 1;
       ingestRunDetails(sc);
       if (pendingSettings === saving) pendingSettings = null;
     }
@@ -1918,7 +2082,17 @@ async function loadFullRunDetail(runId: string): Promise<void> {
 async function fetchSnapshot(refreshUsage = false): Promise<void> {
   if (inFlightPoll && !refreshUsage) return;
   inFlightPoll = true;
+  const snapRev = settingsRevision;
   try {
+    const applySnapshot = (sc: CockpitPayload) => {
+      const merged =
+        (pendingSettings !== null || snapRev !== settingsRevision) && payload?.settings
+          ? { ...sc, settings: payload.settings }
+          : sc;
+      payload = merged;
+      ingestRunDetails(merged);
+      render();
+    };
     if (transportMode === "mcp-app" && mcpApp) {
       let res: unknown;
       try {
@@ -1936,20 +2110,14 @@ async function fetchSnapshot(refreshUsage = false): Promise<void> {
         });
       }
       const sc = (res as { structuredContent?: CockpitPayload })?.structuredContent;
-      if (sc) {
-        payload = sc;
-        ingestRunDetails(sc);
-        render();
-      }
+      if (sc) applySnapshot(sc);
     } else {
       const qs = selectedRunId ? `?active_run_id=${encodeURIComponent(selectedRunId)}` : "";
       const url = refreshUsage ? `/api/refresh-usage${qs}` : `/api/snapshot${qs}`;
       const resp = await fetch(url, { method: refreshUsage ? "POST" : "GET" });
       if (resp.ok) {
         const sc = (await resp.json()) as CockpitPayload;
-        payload = sc;
-        ingestRunDetails(sc);
-        render();
+        applySnapshot(sc);
       }
     }
   } catch {

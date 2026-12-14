@@ -6,6 +6,8 @@ from tests import IsolatedTelemetryTest
 
 class TelemetryTests(IsolatedTelemetryTest):
     def test_settings_defaults_and_clamping(self) -> None:
+        self.assertEqual(self.store.load_state()["updated_at"], self.store.load_state()["updated_at"])
+        self.assertEqual(self.store.load_settings()["updated_at"], self.store.load_settings()["updated_at"])
         for settings in (self.store.default_settings(), self.store.load_settings()):
             self.assertEqual(settings["codex_doc_model"], "gpt-6.1-sol")
             self.assertEqual(settings["quota_stop_5h_left_pct"], 8)

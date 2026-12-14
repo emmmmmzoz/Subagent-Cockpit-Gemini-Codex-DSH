@@ -126,7 +126,7 @@ def safe_read_json(path: Path, default: Any, retries: int = 5) -> Any:
 def default_settings() -> dict[str, Any]:
     return {
         "version": 1,
-        "updated_at": utc_now_iso(),
+        "updated_at": "",
         "codex_model": "",
         "codex_doc_model": DEFAULT_CODEX_DOC_MODEL,
         "codex_reasoning_effort": "",
@@ -221,11 +221,10 @@ def empty_agent_state(default_model: str = "") -> dict[str, Any]:
 
 
 def default_state() -> dict[str, Any]:
-    now = utc_now_iso()
     return {
         "version": 3,
-        "updated_at": now,
-        "session_started_at": now,
+        "updated_at": "",
+        "session_started_at": "",
         "plan": None,
         "agents": {
             "codex": empty_agent_state(),
@@ -1024,6 +1023,9 @@ def reset_panel_telemetry() -> dict[str, Any]:
     with _LOCK:
         _ensure_dirs()
         fresh = default_state()
+        now = utc_now_iso()
+        fresh["updated_at"] = now
+        fresh["session_started_at"] = now
         atomic_write_json(STATE_FILE, fresh)
 
         if RUNS_DIR.is_dir():
